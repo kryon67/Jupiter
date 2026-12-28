@@ -2300,7 +2300,8 @@ startRolling(character,root)
                 }
                 if i == 60 || i == 180 {
                     let s = game.play.as_ref().unwrap();
-                    let m = s.character.as_ref().unwrap().model;
+                    let ws = game.doc.workspace().unwrap();
+                    let m = game.doc.dom.descendants_of(ws).find(|i| i.class == "Humanoid").unwrap().parent();
                     let cd = s.other_doc.as_ref();
                     for r in game.doc.dom.descendants_of(m).filter(|i| rustudio_core::doc::is_a(&i.class, "BasePart")) {
                         let id = r.referent();
