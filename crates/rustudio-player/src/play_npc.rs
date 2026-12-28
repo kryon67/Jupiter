@@ -2055,20 +2055,21 @@ mod tests {
     /// Sonda: que formas de empujar un ragdoll del jugador respeta el motor.
     #[test]
     fn sonda_ragdoll_empujes() {
-        for variant in 0..6 {
+        for variant in [0, 1, 3, 4, 5, 6, 7, 8] {
             let mut game = Game::new(None);
             game.fixed_dt = Some(1.0 / 60.0);
             game.start_play_joined();
             let ctx = egui::Context::default();
             for _ in 0..30 { game.play_tick(&ctx, 1.0 / 60.0, &mut (), true, false); }
             let e = game.run_luau(Side::Server, &format!("_G.variant = {variant}\n{}", r#"
+                for _, x in workspace:GetChildren() do if x:IsA("BasePart") and not x:IsA("Terrain") then x:Destroy() end end
                 local s = Instance.new("Part"); s.Name="Ladera"; s.Anchored=true; s.Size=Vector3.new(200,10,1600)
                 s.Material=Enum.Material.Grass; s.CustomPhysicalProperties=PhysicalProperties.new(1,.35,.15,1,1)
                 s.CFrame=CFrame.new(0,-300,-600)*CFrame.Angles(math.rad(-30),0,0); s.Parent=workspace
                 workspace.FallenPartsDestroyHeight=-5000
                 local ch = game.Players:GetPlayers()[1].Character
                 local hit = workspace:Raycast(Vector3.new(0,900,-100),Vector3.new(0,-2000,0))
-                ch:PivotTo(CFrame.new(hit.Position+Vector3.new(0,5,0)))
+                ch:PivotTo(CFrame.new(hit.Position+Vector3.new(0,5,0))); print("SONDA suelo", hit.Instance.Name, hit.Normal, ch:FindFirstChildOfClass("Humanoid").RigType)
                 local torso = ch:FindFirstChild("UpperTorso") or ch:FindFirstChild("Torso")
                 if _G.variant==2 or _G.variant==3 then
                     local a=Instance.new("Attachment"); a.Name="MA"; a.Parent=torso
@@ -2095,8 +2096,10 @@ mod tests {
             "#;
             let e = game.run_luau(Side::Server, rag);
             println!("SONDA v{variant} ragdoll {e:?}");
+            if variant >= 7 { let _ = game.run_luau(Side::Client, "_G.lanzar=true"); }
             let e = game.run_luau(Side::Client, r#"
                 local h=game.Players.LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+                if _G.lanzar then for _,p in h.Parent:GetChildren() do if p:IsA("BasePart") then p.AssemblyLinearVelocity=Vector3.new(0,30,-72) end end end
                 for _,s in {"GettingUp","Running","Jumping","Climbing","FallingDown"} do h:SetStateEnabled(Enum.HumanoidStateType[s],false) end
                 h.PlatformStand=true; h:ChangeState(Enum.HumanoidStateType.Physics)
             "#);
@@ -2123,7 +2126,50 @@ mod tests {
                     end
                 end)
             "#);
-            if variant != 5 {
+            let completo = r#"
+                local RS=game:GetService("RunService")
+                local ch=game.Players.LocalPlayer.Character
+                local torso=ch:FindFirstChild("UpperTorso") or ch:FindFirstChild("Torso")
+                local parts={}
+                for _,p in ch:GetChildren() do if p:IsA("BasePart") then table.insert(parts,p) end end
+                local a=Instance.new("Attachment"); a.Parent=torso
+                local f=Instance.new("VectorForce"); f.Attachment0=a; f.RelativeTo=Enum.ActuatorRelativeTo.World; f.ApplyAtCenterOfMass=true; f.Force=Vector3.zero; f.Parent=torso
+                local g=Instance.new("AngularVelocity"); g.Attachment0=a; g.RelativeTo=Enum.ActuatorRelativeTo.World; g.MaxTorque=0; g.Parent=torso
+                local params=RaycastParams.new(); params.FilterDescendantsInstances={ch}
+                local last,velocity=nil,Vector3.zero
+                local hopUntil,hopAt,kick=0,0,Vector3.zero
+                local clock=0
+                RS.Heartbeat:Connect(function(dt)
+                    clock+=dt
+                    local mass,center=0,Vector3.zero
+                    for _,p in parts do local m=p:GetMass(); mass+=m; center+=p.Position*m end
+                    center/=mass
+                    if last then velocity=velocity:Lerp((center-last)/dt,0.4) end
+                    last=center
+                    local hit=workspace:Raycast(center+Vector3.new(0,2,0),Vector3.new(0,-7,0),params)
+                    local force=Vector3.zero
+                    local flat=Vector3.new(velocity.X,0,velocity.Z)
+                    local dir=if flat.Magnitude>4 then flat.Unit else Vector3.new(0,0,-1)
+                    local slope=hit and hit.Normal.Y<0.96
+                    local want=math.min(flat.Magnitude/3,19)
+                    if slope then
+                        local down=(Vector3.new(0,-1,0)+hit.Normal*hit.Normal.Y).Unit
+                        dir=Vector3.new(down.X,0,down.Z).Unit
+                        want=math.max(want,10)
+                        if velocity:Dot(down)<55 then force+=down*mass*90 end
+                        if clock>hopAt and (velocity.Magnitude<18 or math.random()<dt*1.5) then
+                            hopAt=clock+0.45; hopUntil=clock+0.1; kick=(hit.Normal*32+down*18)/0.1
+                        end
+                    end
+                    if clock<hopUntil then force+=kick*mass end
+                    if velocity.Magnitude>95 then force-=velocity.Unit*mass*60 end
+                    f.Force=force
+                    g.AngularVelocity=Vector3.yAxis:Cross(dir)*want
+                    g.MaxTorque=if want>2 then mass*TORQUE else 0
+                end)
+            "#.replace("TORQUE", if variant == 8 { "1800" } else { "700" });
+            if variant >= 6 { let e = game.run_luau(Side::Client, &completo); println!("SONDA v{variant} completo {e:?}"); }
+            if variant < 5 {
                 let side = if variant == 3 || variant == 4 { Side::Server } else { Side::Client };
                 let e = game.run_luau(side, &motor);
                 println!("SONDA v{variant} motor {e:?}");
