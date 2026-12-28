@@ -2055,7 +2055,7 @@ mod tests {
     /// Sonda: que formas de empujar un ragdoll del jugador respeta el motor.
     #[test]
     fn sonda_ragdoll_empujes() {
-        for variant in [0, 1, 3, 4, 5, 6, 7, 8] {
+        for variant in [5, 6, 7, 8] {
             let mut game = Game::new(None);
             game.fixed_dt = Some(1.0 / 60.0);
             game.start_play_joined();
@@ -2126,48 +2126,196 @@ mod tests {
                     end
                 end)
             "#);
-            let completo = r#"
-                local RS=game:GetService("RunService")
-                local ch=game.Players.LocalPlayer.Character
-                local torso=ch:FindFirstChild("UpperTorso") or ch:FindFirstChild("Torso")
-                local parts={}
-                for _,p in ch:GetChildren() do if p:IsA("BasePart") then table.insert(parts,p) end end
-                local a=Instance.new("Attachment"); a.Parent=torso
-                local f=Instance.new("VectorForce"); f.Attachment0=a; f.RelativeTo=Enum.ActuatorRelativeTo.World; f.ApplyAtCenterOfMass=true; f.Force=Vector3.zero; f.Parent=torso
-                local g=Instance.new("AngularVelocity"); g.Attachment0=a; g.RelativeTo=Enum.ActuatorRelativeTo.World; g.MaxTorque=0; g.Parent=torso
-                local params=RaycastParams.new(); params.FilterDescendantsInstances={ch}
-                local last,velocity=nil,Vector3.zero
-                local hopUntil,hopAt,kick=0,0,Vector3.zero
-                local clock=0
-                RS.Heartbeat:Connect(function(dt)
-                    clock+=dt
-                    local mass,center=0,Vector3.zero
-                    for _,p in parts do local m=p:GetMass(); mass+=m; center+=p.Position*m end
-                    center/=mass
-                    if last then velocity=velocity:Lerp((center-last)/dt,0.4) end
-                    last=center
-                    local hit=workspace:Raycast(center+Vector3.new(0,2,0),Vector3.new(0,-7,0),params)
-                    local force=Vector3.zero
-                    local flat=Vector3.new(velocity.X,0,velocity.Z)
-                    local dir=if flat.Magnitude>4 then flat.Unit else Vector3.new(0,0,-1)
-                    local slope=hit and hit.Normal.Y<0.96
-                    local want=math.min(flat.Magnitude/3,19)
-                    if slope then
-                        local down=(Vector3.new(0,-1,0)+hit.Normal*hit.Normal.Y).Unit
-                        dir=Vector3.new(down.X,0,down.Z).Unit
-                        want=math.max(want,10)
-                        if velocity:Dot(down)<55 then force+=down*mass*90 end
-                        if clock>hopAt and (velocity.Magnitude<18 or math.random()<dt*1.5) then
-                            hopAt=clock+0.45; hopUntil=clock+0.1; kick=(hit.Normal*32+down*18)/0.1
-                        end
-                    end
-                    if clock<hopUntil then force+=kick*mass end
-                    if velocity.Magnitude>95 then force-=velocity.Unit*mass*60 end
-                    f.Force=force
-                    g.AngularVelocity=Vector3.yAxis:Cross(dir)*want
-                    g.MaxTorque=if want>2 then mass*TORQUE else 0
-                end)
-            "#.replace("TORQUE", if variant == 8 { "1800" } else { "700" });
+            let completo = r##"local RunService=game:GetService("RunService")
+local player=game.Players.LocalPlayer
+local GameConfig={	RAGDOLL_FLAT_DRAG = 1.6, -- freno extra en el suelo plano de la meta (nunca en el aire)
+	SLOPE_NORMAL = 0.96, -- suelo más inclinado que esto = bajada
+	SLOPE_PUSH = 90, -- aceleración cuesta abajo (studs/s²)
+	SLOPE_SPEED = 60, -- hasta esta velocidad empuja la bajada
+	SLOPE_SPIN = 8, -- volteretas mínimas en la bajada (rad/s)
+	SLOPE_UNSTICK = 18, -- más lento que esto en la bajada: rebote para destrabarlo
+ RAGDOLL_STYLES={		A = { bounce = 0.55, friction = 0.10, stiff = 0.6, spin = 14, drag = 0.15, top = 95, turn = 12, ratio = 3.0, maxSpin = 19, hop = 34, tuck = false },
+}}
+local rolling: RBXScriptConnection? = nil
+local function limbs(character: Model): { BasePart }
+	local list = {}
+	for _, part in character:GetChildren() do
+		if part:IsA("BasePart") then
+			table.insert(list, part)
+		end
+	end
+	return list
+end
+
+local function groundParams(character: Model): RaycastParams
+	local params = RaycastParams.new()
+	params.FilterDescendantsInstances = { character }
+	return params
+end
+
+--- Eje para dar volteretas hacia donde se mueve el cuerpo.
+local function rollAxis(velocity: Vector3, fallback: Vector3): Vector3
+	local flat = Vector3.new(velocity.X, 0, velocity.Z)
+	if flat.Magnitude < 1 then
+		flat = Vector3.new(fallback.X, 0, fallback.Z)
+	end
+	if flat.Magnitude < 0.05 then
+		flat = Vector3.new(0, 0, -1)
+	end
+	return Vector3.yAxis:Cross(flat.Unit)
+end
+
+local function stopRolling()
+	if rolling then
+		rolling:Disconnect()
+		rolling = nil
+	end
+end
+
+--- Mientras rueda: empuje cuesta abajo, volteretas y rebotes.
+--- Girar solo el torso no alcanza: el cuerpo se queda acostado y se desliza.
+--- Por eso todas las partes giran juntas alrededor del centro de masa.
+---
+--- Hay motores (Júpiter Studio) que rehacen el ragdoll del jugador en cada cuadro
+--- y le borran la velocidad. Se nota porque el lanzamiento no avanza: entonces
+--- `rigid` lleva la velocidad por su cuenta, midiéndola por lo que se movió.
+local rigid = false
+local function startRolling(character: Model, root: BasePart, launch: Vector3)
+	stopRolling()
+	local STYLE = GameConfig.RAGDOLL_STYLES[player:GetAttribute("StyleRagdoll") or "A"] or GameConfig.RAGDOLL_STYLES.A
+	local params = groundParams(character)
+	local clock, hopAt, turning = 0, 0, STYLE.spin
+	local probing = launch.Magnitude > 20
+	local first: Vector3? = nil
+	local last: Vector3? = nil
+	local carried: Vector3? = nil
+	rolling = RunService.Heartbeat:Connect(function(dt)
+		if not character.Parent or root.Anchored or dt <= 0 then
+			return
+		end
+		clock += dt
+		if root.CanCollide then
+			root.CanCollide = false -- la raíz nunca debe trabarse con el suelo
+		end
+		local pieces = {}
+		local mass, center, momentum = 0, Vector3.zero, Vector3.zero
+		for _, part in limbs(character) do
+			if part.AssemblyRootPart == part then
+				local m = part.AssemblyMass
+				table.insert(pieces, part)
+				mass += m
+				center += part.AssemblyCenterOfMass * m
+				momentum += part.AssemblyLinearVelocity * m
+			end
+		end
+		if mass == 0 then
+			return
+		end
+		center /= mass
+		local moved = if last then (center - last) / dt else launch
+		last = center
+		if probing then
+			local from = first or center
+			first = from
+			if clock < 0.07 then
+				return
+			end
+			probing = false
+			rigid = (center - from).Magnitude / clock < launch.Magnitude * 0.3
+			carried = launch
+		end
+		local velocity = if rigid then carried or moved else momentum / mass
+		carried = nil
+		local speed = velocity.Magnitude
+		local keep = 1 - math.clamp(STYLE.drag * dt, 0, 0.12)
+		if speed > STYLE.top then
+			keep = math.min(keep, STYLE.top / speed)
+		end
+
+		local ground = workspace:Raycast(center + Vector3.new(0, 2, 0), Vector3.new(0, -7.2, 0), params)
+		local flatSpeed = Vector3.new(velocity.X, 0, velocity.Z).Magnitude
+		local wanted = math.min(flatSpeed / STYLE.ratio, STYLE.maxSpin)
+		local heading = velocity
+		local push = Vector3.zero
+		local now = os.clock()
+		local hop = false
+		if ground and ground.Normal.Y < GameConfig.SLOPE_NORMAL then
+			-- Bajada: nunca deja de empujar ni de girar, vaya a la velocidad que vaya.
+			local normal = ground.Normal
+			local down = (normal * normal.Y - Vector3.yAxis).Unit
+			local along = velocity:Dot(down)
+			if along < GameConfig.SLOPE_SPEED then
+				push = down * math.min(GameConfig.SLOPE_PUSH * dt, GameConfig.SLOPE_SPEED - along)
+			end
+			if flatSpeed < 12 then
+				heading = down
+			end
+			wanted = math.max(wanted, math.min(GameConfig.SLOPE_SPIN, STYLE.maxSpin))
+			if speed < GameConfig.SLOPE_UNSTICK and now >= hopAt then
+				hopAt = now + 0.4
+				hop = true
+				push += normal * 24 + down * 20
+			end
+		elseif ground then
+			keep *= 1 - math.clamp(GameConfig.RAGDOLL_FLAT_DRAG * dt, 0, 0.2)
+		end
+
+		-- Giro actual del cuerpo sobre el eje de la voltereta.
+		local axis = rollAxis(heading, root.CFrame.LookVector)
+		local spin, inertia = 0, 0
+		for _, part in pieces do
+			local arm = part.AssemblyCenterOfMass - center
+			spin += axis:Dot(arm:Cross(part.AssemblyLinearVelocity - velocity)) * part.AssemblyMass
+			inertia += (arm - axis * arm:Dot(axis)).Magnitude ^ 2 * part.AssemblyMass
+		end
+		spin = if rigid then turning else spin / math.max(inertia, 0.01)
+
+		local add = 0
+		if ground then
+			if spin < wanted then
+				add = (wanted - spin) * math.min(1, dt * STYLE.turn)
+			elseif rigid then
+				add = (wanted - spin) * math.min(1, dt * 4)
+			end
+			if hop then
+				add = math.max(add, (wanted - spin) * 0.85)
+			elseif flatSpeed > 14 and now >= hopAt and (spin < wanted * 0.55 or math.random() < dt * 1.4) then
+				-- Rebote en los baches para salir rodando y volando.
+				hopAt = now + 0.35
+				add = math.max(add, (wanted - spin) * 0.85)
+				push += Vector3.new((math.random() - 0.5) * STYLE.hop * 0.7, STYLE.hop * (0.75 + math.random() * 0.55), -math.random(2, 9))
+			end
+		end
+		if rigid then
+			turning += add
+			if ground and wanted < 1.5 and push == Vector3.zero then
+				return -- ya casi quieto en lo plano: que se acomode solo
+			end
+			-- (lo que se movió ya trae media gravedad de este cuadro: falta la otra mitad)
+			local whole = velocity * keep + push - Vector3.yAxis * workspace.Gravity * dt * 0.5
+			local twist = axis * turning + Vector3.yAxis * math.sin(clock * 3) * 1.5
+			for _, part in pieces do
+				part.AssemblyLinearVelocity = whole
+				part.AssemblyAngularVelocity = twist
+			end
+			return
+		end
+		local angular = axis * add
+		for _, part in pieces do
+			local tangent = angular:Cross(part.AssemblyCenterOfMass - center)
+			part.AssemblyLinearVelocity = part.AssemblyLinearVelocity * keep + tangent + push
+			part.AssemblyAngularVelocity += angular
+		end
+	end)
+end
+
+
+local character=player.Character local root=character.HumanoidRootPart
+local launch=if LANZAR then Vector3.new(0,20,-76) else Vector3.new(0,-2,-22)
+for _,p in limbs(character) do if p.AssemblyRootPart==p then p.AssemblyLinearVelocity=launch end end
+startRolling(character,root,launch)
+task.delay(0.3,function() print("SONDA rigid=",rigid) end)
+"##.replace("LANZAR", if variant >= 7 { "true" } else { "false" });
             if variant >= 6 { let e = game.run_luau(Side::Client, &completo); println!("SONDA v{variant} completo {e:?}"); }
             if variant < 5 {
                 let side = if variant == 3 || variant == 4 { Side::Server } else { Side::Client };
@@ -2175,7 +2323,7 @@ mod tests {
                 println!("SONDA v{variant} motor {e:?}");
             }
             let mut turns = 0.0f64; let mut last = f64::NAN;
-            for i in 0..=240 {
+            for i in 0..=480 {
                 if i % 4 == 0 {
                     let out = game.run_luau(Side::Server, r#"
                         local ch=game.Players:GetPlayers()[1].Character; local t=ch:FindFirstChild("UpperTorso") or ch:FindFirstChild("Torso")
@@ -2186,7 +2334,7 @@ mod tests {
                         if last.is_finite() { let mut d = a - last; while d > 3.14159 { d -= 6.28318; } while d < -3.14159 { d += 6.28318; } turns += d / 6.28318; }
                         last = a;
                     }
-                    if i % 40 == 0 { println!("SONDA v{variant} t={:.1} {} vueltas={turns:.2}", i as f32 / 60.0, body.lines().next().unwrap_or("")); }
+                    if i % 30 == 0 { println!("SONDA v{variant} t={:.1} {} vueltas={turns:.2}", i as f32 / 60.0, body.lines().next().unwrap_or("")); }
                 }
                 game.play_tick(&ctx, 1.0 / 60.0, &mut (), true, false);
             }
