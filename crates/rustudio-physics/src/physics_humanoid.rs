@@ -434,6 +434,11 @@ fn pose_bits(p: &rp::Pose) -> [u32; 7] {
 }
 
 impl Hums {
+    /// A part of a character this world simulates, in one piece or as a live ragdoll.
+    pub fn is_character_part(&self, r: &Ref) -> bool {
+        self.of_part.contains_key(r) || self.articulated.values().any(|a| a.parts.contains(r))
+    }
+
     /// A new world (`Physics::reconcile`): the characters' bodies are built
     /// again by their owners, and what is kept by body or collider handle
     /// (forces, floors, stand-ins, replication buffers) was the old world's.
@@ -2145,6 +2150,9 @@ impl Physics {
     /// AssemblyLinearVelocity reads; measured in Studio on a spinning
     /// character: 53.0114 where the root part's own point moves at 52.9998).
     pub fn humanoid_com_velocity(&self, model: Ref) -> Option<Vec3> {
+        if let Some((_, v)) = self.articulated_motion(model) {
+            return Some(v);
+        }
         let h = self.hums.by_model.get(&model)?;
         if h.remote_owned {
             return Some(h.shown.map_or(Vec3::ZERO, |(_, v, _)| v));
@@ -2242,8 +2250,59 @@ impl Physics {
         }
     }
 
+    /// Whether `part` is one of the loose limbs of `model`'s live ragdoll.
+    pub fn articulated_owns(&self, model: Ref, part: Ref) -> bool {
+        self.hums.articulated.get(&model).is_some_and(|a| a.parts.contains(&part))
+    }
+
+    /// Velocity, spin and centre of mass of each part of `model`'s live ragdoll.
+    pub fn articulated_limb_motion(&self, model: Ref) -> Vec<(Ref, (Vec3, Vec3, Vec3))> {
+        let Some(art) = self.hums.articulated.get(&model) else { return Vec::new() };
+        art.parts
+            .iter()
+            .filter_map(|&p| {
+                let b = self.world.bodies.get(self.body_of(p)?)?;
+                Some((p, (gv(b.linvel()), gv(b.angvel()), gv(b.center_of_mass()))))
+            })
+            .collect()
+    }
+
+    /// The distinct dynamic bodies of `model`'s live ragdoll and their momentum-weighted velocity.
+    fn articulated_motion(&self, model: Ref) -> Option<(Vec<rp::RigidBodyHandle>, Vec3)> {
+        let art = self.hums.articulated.get(&model)?;
+        let mut list = Vec::new();
+        let (mut mass, mut momentum) = (0.0f32, Vec3::ZERO);
+        for &p in &art.parts {
+            let Some(bh) = self.body_of(p) else { continue };
+            if list.contains(&bh) {
+                continue;
+            }
+            let Some(b) = self.world.bodies.get(bh).filter(|b| b.is_dynamic()) else { continue };
+            mass += b.mass();
+            momentum += gv(b.linvel()) * b.mass();
+            list.push(bh);
+        }
+        (mass > 1e-6).then(|| (list, momentum / mass))
+    }
+
     /// AssemblyLinearVelocity / AssemblyAngularVelocity written by a script.
     pub fn set_humanoid_velocity(&mut self, model: Ref, v: Option<Vec3>, w: Option<Vec3>) {
+        // A ragdoll has no single body: the whole figure changes speed and its
+        // limbs keep their motion relative to each other.
+        if let Some((list, com_v)) = self.articulated_motion(model) {
+            for bh in list {
+                if let Some(b) = self.world.bodies.get_mut(bh) {
+                    if let Some(v) = v {
+                        let now = gv(b.linvel());
+                        b.set_linvel(rv(now + v - com_v), true);
+                    }
+                    if let Some(w) = w {
+                        b.set_angvel(rv(w), true);
+                    }
+                }
+            }
+            return;
+        }
         let Some(h) = self.hums.by_model.get_mut(&model) else { return };
         let body = h.body;
         let seat_part = h.seat.and_then(|(part, j)| j.map(|_| part));

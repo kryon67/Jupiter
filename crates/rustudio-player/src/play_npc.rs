@@ -868,8 +868,9 @@ impl Game {
                         if let Some(view) = n.view.as_ref() {
                             let now: HashSet<Ref> = view.parts.iter().copied().collect();
                             let mut changed: Vec<Ref> = Vec::new();
+                            let ragdoll = s.physics.is_humanoid_articulated(model);
                             for &r in &view.parts {
-                                if s.physics.skip.insert(r) {
+                                if !ragdoll && s.physics.skip.insert(r) {
                                     changed.push(r);
                                 }
                             }
@@ -1539,7 +1540,8 @@ impl Game {
                     } else {
                         ch.rig.refresh_attached(&self.doc, ch.model);
                     }
-                    if !ch.dead {
+                    // (a live ragdoll's limbs are loose: the rig poses none of them)
+                    if !ch.dead && !s.physics.is_humanoid_articulated(ch.model) {
                         let now: HashSet<Ref> = ch.rig.posed_parts().collect();
                         let mut changed: Vec<Ref> = Vec::new();
                         for r in &now {
@@ -2050,6 +2052,56 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// A player's ragdoll keeps its speed from frame to frame: it slides down a
+    /// slope with nothing pushing it, and takes velocity writes limb by limb.
+    #[test]
+    fn player_ragdoll_slides_down_a_slope() {
+        let mut game = Game::new(None);
+        game.fixed_dt = Some(1.0 / 60.0);
+        game.start_play_joined();
+        let ctx = egui::Context::default();
+        let mut run = |game: &mut Game, n: usize| {
+            for _ in 0..n {
+                game.play_tick(&ctx, 1.0 / 60.0, &mut (), true, false);
+            }
+        };
+        run(&mut game, 30);
+        assert_eq!(game.run_luau(Side::Server, r#"
+            for _, x in workspace:GetChildren() do if x:IsA("BasePart") and not x:IsA("Terrain") then x:Destroy() end end
+            local s = Instance.new("Part"); s.Anchored = true; s.Size = Vector3.new(200, 10, 1600)
+            s.CustomPhysicalProperties = PhysicalProperties.new(1, 0.1, 0)
+            s.CFrame = CFrame.new(0, -300, -600) * CFrame.Angles(math.rad(-30), 0, 0); s.Parent = workspace
+            local hit = workspace:Raycast(Vector3.new(0, 900, -100), Vector3.new(0, -2000, 0))
+            game.Players:GetPlayers()[1].Character:PivotTo(CFrame.new(hit.Position + Vector3.new(0, 5, 0)))
+        "#), None);
+        run(&mut game, 40);
+        assert_eq!(game.run_luau(Side::Server, r#"
+            local ch = game.Players:GetPlayers()[1].Character
+            local root = ch.HumanoidRootPart
+            ch.Humanoid.RequiresNeck = false
+            for _, d in ch:GetDescendants() do
+                if (d:IsA("Motor6D") or d:IsA("AnimationConstraint")) and d.Part0 ~= root and d.Part1 ~= root then
+                    local a0 = Instance.new("Attachment"); a0.CFrame = d.C0; a0.Parent = d.Part0
+                    local a1 = Instance.new("Attachment"); a1.CFrame = d.C1; a1.Parent = d.Part1
+                    local b = Instance.new("BallSocketConstraint"); b.Attachment0 = a0; b.Attachment1 = a1; b.Parent = d.Part0
+                    d.Enabled = false
+                end
+            end
+        "#), None);
+        assert_eq!(game.run_luau(Side::Client, r#"
+            local h = game.Players.LocalPlayer.Character.Humanoid
+            h.PlatformStand = true
+            h:ChangeState(Enum.HumanoidStateType.Physics)
+        "#), None);
+        run(&mut game, 180);
+        assert_eq!(game.run_luau(Side::Server, r#"
+            local ch = game.Players:GetPlayers()[1].Character
+            local torso, hips = ch:FindFirstChild("UpperTorso") or ch.Torso, ch:FindFirstChild("LowerTorso") or ch.HumanoidRootPart
+            assert(torso.Position.Z < -140, "ragdoll stuck at " .. tostring(torso.Position))
+            assert((torso.Position - hips.Position).Magnitude < 5, "a limb was left behind")
+        "#), None);
     }
 
     /// A timed knockdown ragdoll using `Humanoid.PlatformStand = true` plus

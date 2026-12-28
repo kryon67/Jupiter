@@ -573,7 +573,9 @@ impl ClientCharSim {
         let mut need_initial_near = false;
         let mut teleported_pos: Option<Vec3> = None;
         {
+            // (A live ragdoll's limbs stay loose: see `ensure_hum_body`.)
             let p = s.client_sim.physics_mut().expect("client world initialized");
+            if !p.is_humanoid_articulated(model) {
             let late: Vec<Ref> = parts
                 .iter()
                 .map(|(r, _)| *r)
@@ -669,6 +671,7 @@ impl ClientCharSim {
                     }
                 }
             }
+            }
         }
 
         // Pull nearby colliders synchronously on spawn or teleport BEFORE floor rays run!
@@ -727,9 +730,12 @@ impl ClientCharSim {
             }
             if let Some(w) = s.client.as_mut().and_then(|c| c.world.as_mut()) {
                 let mut last_v = None;
+                let ragdoll = p.is_humanoid_articulated(model);
                 w.velocity_requests.retain(|&(r, v)| {
                     if own.contains(&r) {
-                        if v.is_finite() {
+                        if v.is_finite() && ragdoll {
+                            p.set_velocity(r, v);
+                        } else if v.is_finite() {
                             last_v = Some(v);
                         }
                         false
@@ -743,14 +749,20 @@ impl ClientCharSim {
                 }
             }
             let spin_sets = rustudio_physics::physics::live::take_spin_sets_of(cd_id, |r| own.contains(&r));
-            if let Some((_, av)) = spin_sets.last() {
+            if p.is_humanoid_articulated(model) {
+                for (r, av) in &spin_sets {
+                    p.set_spin(*r, *av, false);
+                }
+            } else if let Some((_, av)) = spin_sets.last() {
                 if av.is_finite() {
                     p.set_humanoid_velocity(model, None, Some(*av));
                 }
             }
             let spin_adds = rustudio_physics::physics::live::take_spins_of(cd_id, |r| own.contains(&r));
-            for (_, dw) in spin_adds {
-                if dw.is_finite() {
+            for (r, dw) in spin_adds {
+                if p.is_humanoid_articulated(model) {
+                    p.set_spin(r, dw, true);
+                } else if dw.is_finite() {
                     let cur = p.humanoid_root(model).map_or(Vec3::ZERO, |(_, _, w)| w);
                     p.set_humanoid_velocity(model, None, Some(cur + dw));
                 }
@@ -1117,11 +1129,13 @@ impl ClientCharSim {
             // 1. Apply any Stepped / PreSimulation velocity, spin, or CFrame writes.
             let mut other_vel: Vec<(Ref, Vec3)> = Vec::new();
             let mut last_char_v: Option<Vec3> = None;
+            let mut limb_v: Vec<(Ref, Vec3)> = Vec::new();
             if let Some(w) = s.client.as_mut().and_then(|c| c.world.as_mut()) {
                 for (r, v) in std::mem::take(&mut w.velocity_requests) {
                     if own.contains(&r) {
                         if v.is_finite() {
                             last_char_v = Some(v);
+                            limb_v.push((r, v));
                         }
                     } else if s.client_sim.delegated(r)
                         || s.client_sim.is_local_unanchored_part(r)
@@ -1147,18 +1161,29 @@ impl ClientCharSim {
                         self.last_root = Some(cur_xf);
                     }
                 }
-                if let Some(v) = last_char_v {
+                let ragdoll = p.is_humanoid_articulated(model);
+                if ragdoll {
+                    for (r, v) in limb_v {
+                        p.set_velocity(r, v);
+                    }
+                } else if let Some(v) = last_char_v {
                     p.set_humanoid_velocity(model, Some(v), None);
                 }
                 let char_spin_sets = rustudio_physics::physics::live::take_spin_sets_of(cd_id, |r| own.contains(&r));
-                if let Some((_, av)) = char_spin_sets.last() {
+                if ragdoll {
+                    for (r, av) in &char_spin_sets {
+                        p.set_spin(*r, *av, false);
+                    }
+                } else if let Some((_, av)) = char_spin_sets.last() {
                     if av.is_finite() {
                         p.set_humanoid_velocity(model, None, Some(*av));
                     }
                 }
                 let char_spin_adds = rustudio_physics::physics::live::take_spins_of(cd_id, |r| own.contains(&r));
-                for (_, dw) in char_spin_adds {
-                    if dw.is_finite() {
+                for (r, dw) in char_spin_adds {
+                    if ragdoll {
+                        p.set_spin(r, dw, true);
+                    } else if dw.is_finite() {
                         let cur = p.humanoid_root(model).map_or(Vec3::ZERO, |(_, _, w)| w);
                         p.set_humanoid_velocity(model, None, Some(cur + dw));
                     }
@@ -1314,6 +1339,8 @@ impl ClientCharSim {
             s.client_joints.set_own_root(Some(root));
             s.client_joints.solve(cd, &s.map.c2s);
 
+            // (a live ragdoll: each limb its own)
+            let limb_motion = s.client_sim.physics_mut().map(|p| p.articulated_limb_motion(model)).unwrap_or_default();
             // Overlay live velocities/spins/states immediately for PostSimulation & Heartbeat.
             let own_motion = s.client_sim.own_motion(&s.map.c2s);
             if let Some(w) = s.client.as_mut().and_then(|c| c.world.as_mut()) {
@@ -1323,6 +1350,9 @@ impl ClientCharSim {
                 for (r, m) in &own_motion {
                     w.velocities.insert(*r, m.0);
                 }
+                for &(pr, m) in &limb_motion {
+                    w.velocities.insert(pr, m.0);
+                }
                 w.humanoid_states.insert(humanoid, self.state.enum_name());
             }
             if w_ang != Vec3::ZERO {
@@ -1330,6 +1360,9 @@ impl ClientCharSim {
                     cd_id,
                     own.iter().copied().map(|pr| (pr, (w_ang, root_xf.pos))),
                 );
+            }
+            if !limb_motion.is_empty() {
+                rustudio_physics::physics::live::overlay_spins(cd_id, limb_motion.into_iter().map(|(r, m)| (r, (m.1, m.2))));
             }
             if !own_motion.is_empty() {
                 rustudio_physics::physics::live::overlay_spins(
