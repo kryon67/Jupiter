@@ -2250,25 +2250,6 @@ impl Physics {
         }
     }
 
-    pub fn sonda_modelo(&self, doc: &Document, model: Ref) {
-        for i in doc.dom.descendants_of(model) {
-            let r = i.referent();
-            if doc::is_a(&i.class, "BasePart") {
-                println!("SONDA  C {} ext={} todo_ext={} vecinos={:?} asmroot={:?} {}", i.name, self.external.contains(&r), self.all_external,
-                    self.neighbours(r).filter_map(|n| doc.dom.get_by_ref(n).map(|x| x.name.clone())).collect::<Vec<_>>(),
-                    self.parts.get(&r).and_then(|p| p.asm).and_then(|a| self.asms.get(&a)).and_then(|a| doc.dom.get_by_ref(a.root)).map(|x| x.name.clone()), self.sonda_parte(r));
-            } else if i.class.contains("Motor") || i.class.contains("AnimationC") || i.class.contains("Weld") {
-                println!("SONDA  J {} {} act={} partes={:?}", i.class, i.name, joint_enabled(doc, r), joint_parts(doc, r).map(|(a, b)| (doc.dom.get_by_ref(a).map(|x| x.name.clone()), doc.dom.get_by_ref(b).map(|x| x.name.clone()))));
-            }
-        }
-    }
-
-    pub fn sonda_parte(&self, r: Ref) -> String {
-        let b = self.body_of(r).and_then(|h| self.world.bodies.get(h));
-        format!("skip={} parts={} asm={:?} {}", self.skip.contains(&r), self.parts.contains_key(&r), self.parts.get(&r).map(|p| p.asm.is_some()),
-            b.map_or("SIN CUERPO".into(), |b| format!("din={} duerme={} v={:?} p={:?}", b.is_dynamic(), b.is_sleeping(), b.linvel(), b.position().translation)))
-    }
-
     /// Whether `part` is one of the loose limbs of `model`'s live ragdoll.
     pub fn articulated_owns(&self, model: Ref, part: Ref) -> bool {
         self.hums.articulated.get(&model).is_some_and(|a| a.parts.contains(&part))
