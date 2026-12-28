@@ -1758,6 +1758,12 @@ impl Game {
                 }
             }
         }
+        if want_art {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static N: AtomicU32 = AtomicU32::new(0);
+            let n = N.fetch_add(1, Ordering::Relaxed);
+            if n == 0 || n == 3 || n == 60 { println!("SONDA ---- cuadro {n}"); if let Some(s) = self.play.as_ref() { s.physics.sonda_modelo(&self.doc, model); } }
+        }
         self.hum_sync_collide(model);
         out
     }
