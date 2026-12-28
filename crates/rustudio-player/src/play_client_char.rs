@@ -1250,6 +1250,12 @@ impl ClientCharSim {
             };
             let com_vel = p.humanoid_com_velocity(model).unwrap_or(v_root);
             let articulated = p.is_humanoid_articulated(model);
+            if articulated {
+                use std::sync::atomic::{AtomicU32, Ordering};
+                static N: AtomicU32 = AtomicU32::new(0);
+                let n = N.fetch_add(1, Ordering::Relaxed);
+                if n == 2 || n == 60 { println!("SONDA ---- cuadro {n}"); p.sonda_modelo(cd, model); }
+            }
             self.last_root = Some(root_xf);
 
             // Track intermediate sub_positions when moving fast (>1.5 st since last sent pos).
