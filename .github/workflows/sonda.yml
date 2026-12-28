@@ -1,0 +1,29 @@
+name: Sonda ragdoll
+on:
+  push:
+    branches: [prueba-ragdoll]
+permissions:
+  contents: read
+  checks: write
+jobs:
+  sonda:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { cache-on-failure: true }
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libdbus-1-dev pkg-config libssl-dev || true
+      - run: |
+          set +e
+          cargo test -p rustudio-player --lib sonda_ragdoll -- --nocapture > salida.txt 2>&1
+          (grep -E "SONDA|panicked|^error|test result" salida.txt | head -90; echo ---; tail -25 salida.txt) > resumen.txt
+          python3 - <<'P'
+          import json,os,urllib.request
+          t=open('resumen.txt').read()[:60000]
+          r=urllib.request.Request(f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/check-runs",json.dumps({"name":"resultado-sonda","head_sha":os.environ['GITHUB_SHA'],"status":"completed","conclusion":"neutral","output":{"title":"sonda","summary":"ok","text":"```\n"+t+"\n```"}}).encode(),{"Authorization":"Bearer "+os.environ['T'],"Accept":"application/vnd.github+json"})
+          urllib.request.urlopen(r)
+          P
+        env: { T: "${{ github.token }}" }

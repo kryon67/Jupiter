@@ -2052,6 +2052,101 @@ mod tests {
         );
     }
 
+    /// Sonda: que formas de empujar un ragdoll del jugador respeta el motor.
+    #[test]
+    fn sonda_ragdoll_empujes() {
+        for variant in 0..6 {
+            let mut game = Game::new(None);
+            game.fixed_dt = Some(1.0 / 60.0);
+            game.start_play_joined();
+            let ctx = egui::Context::default();
+            for _ in 0..30 { game.play_tick(&ctx, 1.0 / 60.0, &mut (), true, false); }
+            let e = game.run_luau(Side::Server, &format!("_G.variant = {variant}\n{}", r#"
+                local s = Instance.new("Part"); s.Name="Ladera"; s.Anchored=true; s.Size=Vector3.new(200,10,1600)
+                s.Material=Enum.Material.Grass; s.CustomPhysicalProperties=PhysicalProperties.new(1,.35,.15,1,1)
+                s.CFrame=CFrame.new(0,-300,-600)*CFrame.Angles(math.rad(-30),0,0); s.Parent=workspace
+                workspace.FallenPartsDestroyHeight=-5000
+                local ch = game.Players:GetPlayers()[1].Character
+                local hit = workspace:Raycast(Vector3.new(0,900,-100),Vector3.new(0,-2000,0))
+                ch:PivotTo(CFrame.new(hit.Position+Vector3.new(0,5,0)))
+                local torso = ch:FindFirstChild("UpperTorso") or ch:FindFirstChild("Torso")
+                if _G.variant==2 or _G.variant==3 then
+                    local a=Instance.new("Attachment"); a.Name="MA"; a.Parent=torso
+                    local f=Instance.new("VectorForce"); f.Name="MF"; f.Attachment0=a; f.RelativeTo=Enum.ActuatorRelativeTo.World; f.ApplyAtCenterOfMass=true; f.Force=Vector3.zero; f.Enabled=false; f.Parent=torso
+                    local g=Instance.new("AngularVelocity"); g.Name="MG"; g.Attachment0=a; g.RelativeTo=Enum.ActuatorRelativeTo.World; g.MaxTorque=0; g.Enabled=false; g.Parent=torso
+                end
+            "#));
+            println!("SONDA v{variant} preparar {e:?}");
+            for _ in 0..40 { game.play_tick(&ctx, 1.0 / 60.0, &mut (), true, false); }
+            let rag = r#"
+                local ch = game.Players:GetPlayers()[1].Character
+                local hum = ch:FindFirstChildOfClass("Humanoid")
+                hum.RequiresNeck=false; hum.BreakJointsOnDeath=false
+                local root = ch.HumanoidRootPart
+                for _, d in ch:GetDescendants() do
+                    if (d:IsA("Motor6D") or d:IsA("AnimationConstraint")) and d.Part0 ~= root and d.Part1 ~= root then
+                        local a0=Instance.new("Attachment"); a0.CFrame=d.C0*CFrame.Angles(0,0,-math.pi/2); a0.Parent=d.Part0
+                        local a1=Instance.new("Attachment"); a1.CFrame=d.C1*CFrame.Angles(0,0,-math.pi/2); a1.Parent=d.Part1
+                        local b=Instance.new("BallSocketConstraint"); b.Attachment0=a0; b.Attachment1=a1; b.LimitsEnabled=true; b.UpperAngle=60; b.TwistLimitsEnabled=true; b.TwistLowerAngle=-30; b.TwistUpperAngle=30; b.Parent=d.Part0
+                        d.Enabled=false
+                    end
+                end
+                for _, p in ch:GetChildren() do if p:IsA("BasePart") then p.CanCollide = p ~= root; p.CustomPhysicalProperties=PhysicalProperties.new(.65,.1,.55,1,3) end end
+            "#;
+            let e = game.run_luau(Side::Server, rag);
+            println!("SONDA v{variant} ragdoll {e:?}");
+            let e = game.run_luau(Side::Client, r#"
+                local h=game.Players.LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+                for _,s in {"GettingUp","Running","Jumping","Climbing","FallingDown"} do h:SetStateEnabled(Enum.HumanoidStateType[s],false) end
+                h.PlatformStand=true; h:ChangeState(Enum.HumanoidStateType.Physics)
+            "#);
+            println!("SONDA v{variant} estado {e:?}");
+            for _ in 0..6 { game.play_tick(&ctx, 1.0 / 60.0, &mut (), true, false); }
+            let motor = format!("local V={variant}\n{}", r#"
+                local RS=game:GetService("RunService")
+                local ch=game.Players:GetPlayers()[1].Character
+                local torso=ch:FindFirstChild("UpperTorso") or ch:FindFirstChild("Torso")
+                local parts={}; local mass=0
+                for _,p in ch:GetChildren() do if p:IsA("BasePart") then table.insert(parts,p); mass+=p:GetMass() end end
+                local down=Vector3.new(0,-math.sin(math.rad(30)),-math.cos(math.rad(30)))
+                local f,g
+                if V==1 then
+                    local a=Instance.new("Attachment"); a.Parent=torso
+                    f=Instance.new("VectorForce"); f.Attachment0=a; f.RelativeTo=Enum.ActuatorRelativeTo.World; f.ApplyAtCenterOfMass=true; f.Parent=torso
+                    g=Instance.new("AngularVelocity"); g.Attachment0=a; g.RelativeTo=Enum.ActuatorRelativeTo.World; g.Parent=torso
+                elseif V==2 or V==3 then f=torso.MF; g=torso.MG; f.Enabled=true; g.Enabled=true end
+                RS.Heartbeat:Connect(function(dt)
+                    if f then
+                        f.Force=down*mass*70; g.AngularVelocity=Vector3.new(-10,0,0); g.MaxTorque=mass*400
+                    else
+                        for _,p in parts do p.AssemblyLinearVelocity=p.AssemblyLinearVelocity+down*70*dt; p.AssemblyAngularVelocity=Vector3.new(-10,0,0) end
+                    end
+                end)
+            "#);
+            if variant != 5 {
+                let side = if variant == 3 || variant == 4 { Side::Server } else { Side::Client };
+                let e = game.run_luau(side, &motor);
+                println!("SONDA v{variant} motor {e:?}");
+            }
+            let mut turns = 0.0f64; let mut last = f64::NAN;
+            for i in 0..=240 {
+                if i % 4 == 0 {
+                    let out = game.run_luau(Side::Server, r#"
+                        local ch=game.Players:GetPlayers()[1].Character; local t=ch:FindFirstChild("UpperTorso") or ch:FindFirstChild("Torso")
+                        local u=t.CFrame.UpVector; error(string.format("@%.2f %.2f %.4f %.2f %s", t.Position.Z, t.Position.Y, math.atan2(u.Z,u.Y), t.AssemblyLinearVelocity.Magnitude, ch:FindFirstChildOfClass("Humanoid"):GetState().Name),0)
+                    "#).unwrap_or_default();
+                    let body = out.split('@').nth(1).unwrap_or("");
+                    if let Some(a) = body.split(' ').nth(2).and_then(|x| x.parse::<f64>().ok()) {
+                        if last.is_finite() { let mut d = a - last; while d > 3.14159 { d -= 6.28318; } while d < -3.14159 { d += 6.28318; } turns += d / 6.28318; }
+                        last = a;
+                    }
+                    if i % 40 == 0 { println!("SONDA v{variant} t={:.1} {} vueltas={turns:.2}", i as f32 / 60.0, body.lines().next().unwrap_or("")); }
+                }
+                game.play_tick(&ctx, 1.0 / 60.0, &mut (), true, false);
+            }
+        }
+    }
+
     /// A timed knockdown ragdoll using `Humanoid.PlatformStand = true` plus
     /// disabled `Motor6D`s and `BallSocketConstraint`s must articulate the
     /// character into multi-body physics, preserve script-set limb `CanCollide`,
