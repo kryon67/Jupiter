@@ -434,6 +434,11 @@ fn pose_bits(p: &rp::Pose) -> [u32; 7] {
 }
 
 impl Hums {
+    /// A part of a character this world simulates, in one piece or as a live ragdoll.
+    pub fn is_character_part(&self, r: &Ref) -> bool {
+        self.of_part.contains_key(r) || self.articulated.values().any(|a| a.parts.contains(r))
+    }
+
     /// A new world (`Physics::reconcile`): the characters' bodies are built
     /// again by their owners, and what is kept by body or collider handle
     /// (forces, floors, stand-ins, replication buffers) was the old world's.
@@ -2243,11 +2248,6 @@ impl Physics {
         if let Some(b) = self.world.bodies.get_mut(h.body) {
             b.set_position(pose(root), true);
         }
-    }
-
-    /// Every limb of every live ragdoll.
-    pub fn articulated_parts(&self) -> HashSet<Ref> {
-        self.hums.articulated.values().flat_map(|a| a.parts.iter().copied()).collect()
     }
 
     pub fn sonda_parte(&self, r: Ref) -> String {

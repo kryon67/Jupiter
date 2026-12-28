@@ -2055,9 +2055,7 @@ mod tests {
     /// Sonda: que formas de empujar un ragdoll del jugador respeta el motor.
     #[test]
     fn sonda_ragdoll_empujes() {
-        for (exp, variant) in [(false, 5), (true, 5), (true, 6), (true, 7)] {
-            super::super::SONDA_EXP.store(exp, std::sync::atomic::Ordering::Relaxed);
-            println!("SONDA ===== exp={exp} variante={variant}");
+        for variant in [5, 6, 7] {
             let mut game = Game::new(None);
             game.fixed_dt = Some(1.0 / 60.0);
             game.start_play_joined();
@@ -2298,7 +2296,7 @@ startRolling(character,root)
                     }
                     if i % 30 == 0 { println!("SONDA v{variant} t={:.1} {} vueltas={turns:.2}", i as f32 / 60.0, body.lines().next().unwrap_or("")); }
                 }
-                if i == 60 || i == 180 {
+                if i == 60 && variant == 7 {
                     let s = game.play.as_ref().unwrap();
                     let ws = game.doc.workspace().unwrap();
                     let m = game.doc.dom.descendants_of(ws).find(|i| i.class == "Humanoid").unwrap().parent();
