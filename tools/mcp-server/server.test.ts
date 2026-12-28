@@ -1,0 +1,61 @@
+import { test, expect, afterAll } from "bun:test";
+import { createHash } from "node:crypto";
+const P=4599,O=`http://localhost:${P}`,sid="abc123def4567890",tok="t".repeat(32);
+const start=()=>Bun.spawn(["bun","server.ts"],{cwd:import.meta.dir,env:{...process.env,PORT:String(P),RECONNECT_WAIT_MS:"1500",CALL_TIMEOUT_MS:"2000"},stdout:"ignore",stderr:"inherit"});
+const up=async()=>{for(let i=0;i<50;i++){try{if((await fetch(O+"/health")).ok)return}catch{}await Bun.sleep(100)}throw 1};
+let proc=start(); await up(); afterAll(()=>proc.kill());
+const got:any[]=[]; let approve:boolean|null=true;
+const app=(s=sid,t=tok)=>new Promise<any>(r=>{const w=new WebSocket(`ws://localhost:${P}/__mcp_ws`);w.onopen=()=>w.send(JSON.stringify({type:"register",session:s,token:t,require_token:true,info:{},visible:true}));
+ w.onmessage=e=>{const m=JSON.parse(e.data as string);got.push(m);if(m.type==="registered"||m.type==="error")r(w);
+ if(m.type==="auth_request"&&approve!==null)w.send(JSON.stringify({type:"auth_decision",auth_id:m.auth_id,approved:approve}));
+ if(m.type==="request"){if(m.message.params?.name==="slow")return;w.send(JSON.stringify({type:"response",id:m.id,response:m.message.id===undefined?null:{jsonrpc:"2.0",id:m.message.id,result:{echo:m.message.method,big:m.message.params?.big?"x".repeat(5e6):0}}}))}}});
+const url=`${O}/__mcp/${sid}`;
+const rpc=(auth:string|null,m:any)=>fetch(url,{method:"POST",headers:{"content-type":"application/json",...(auth?{authorization:"Bearer "+auth}:{})},body:JSON.stringify({jsonrpc:"2.0",...m})});
+const cb="https://claude.ai/api/mcp/auth_callback",ver="v".repeat(50),chal=createHash("sha256").update(ver).digest("base64url");
+let meta:any,cid:string,w:any,tokens:any;
+const form=(o:any)=>fetch(meta.token_endpoint,{method:"POST",body:new URLSearchParams(o)});
+async function login(){const h=await(await fetch(`${meta.authorization_endpoint}?${new URLSearchParams({response_type:"code",client_id:cid,redirect_uri:cb,state:"st&1",code_challenge:chal,code_challenge_method:"S256"})}`)).text();
+ const body=JSON.parse(JSON.parse(/body:("(?:[^"\\]|\\.)*")/.exec(h)![1]));
+ const poll=async()=>(await fetch(meta.issuer+"/poll",{method:"POST",body:JSON.stringify(body)})).json();
+ return{h,poll}}
+test("oauth completo y llamadas",async()=>{
+ w=await app(); expect(got[0].mcp_url).toBe(url);
+ const r=await rpc(null,{id:1,method:"initialize"});expect(r.status).toBe(401);
+ const prm=/resource_metadata="([^"]+)"/.exec(r.headers.get("www-authenticate")!)![1];
+ const pr:any=await(await fetch(prm)).json();expect(pr.resource).toBe(url);
+ const iss=new URL(pr.authorization_servers[0]);
+ meta=await(await fetch(`${iss.origin}/.well-known/oauth-authorization-server${iss.pathname}`)).json();expect(meta.issuer).toBe(iss.href);
+ const reg=(u:string)=>fetch(meta.registration_endpoint,{method:"POST",body:JSON.stringify({client_name:"Claude<script>",redirect_uris:[u]})});
+ expect((await reg("https://evil.com/cb")).status).toBe(400);expect((await reg("https://claude.ai@evil.com/")).status).toBe(400);
+ cid=(await(await reg(cb)).json() as any).client_id;
+ const {h,poll}=await login();await Bun.sleep(100);
+ const n=/class="code">(\d{4})/.exec(h)![1];expect(got.find(m=>m.type==="auth_request").client_name).toBe(`Claudescript (codigo ${n})`);
+ const go=new URL((await poll() as any).go);expect(go.origin).toBe("https://claude.ai");expect(go.searchParams.get("state")).toBe("st&1");
+ const code=go.searchParams.get("code")!;const base={grant_type:"authorization_code",code,client_id:cid,redirect_uri:cb};
+ tokens=await(await form({...base,code_verifier:ver})).json();
+ expect((await form({...base,code_verifier:ver})).status).toBe(400);
+ expect(((await(await rpc(tokens.access_token,{id:7,method:"tools/list"})).json()) as any).result.echo).toBe("tools/list");
+ expect((await rpc(tokens.access_token,{method:"notifications/initialized"})).status).toBe(202);
+ expect((await rpc(tokens.refresh_token,{id:1,method:"ping"})).status).toBe(401);
+ expect((await rpc("bad",{id:1,method:"ping"})).status).toBe(401);
+ expect((await rpc(tok,{id:1,method:"ping"})).status).toBe(200);
+ expect(((await(await rpc(tok,{id:1,method:"x",params:{big:1}})).json()) as any).result.big.length).toBe(5e6);
+ expect((await fetch(url,{headers:{authorization:"Bearer "+tok}})).status).toBe(405);
+ expect((await rpc(tok,{id:1,method:"tools/call",params:{name:"slow"}})).status).toBe(504);
+});
+test("pkce malo y denegar",async()=>{
+ let l=await login();await Bun.sleep(80);let c=new URL((await l.poll() as any).go).searchParams.get("code")!;
+ expect((await form({grant_type:"authorization_code",code:c,client_id:cid,redirect_uri:cb,code_verifier:"no"})).status).toBe(400);
+ approve=false;l=await login();await Bun.sleep(80);expect(new URL((await l.poll() as any).go).searchParams.get("error")).toBe("access_denied");approve=true});
+test("otra persona no roba la sesion",async()=>{const x=await app(sid,"z".repeat(32));expect(got.at(-1).type).toBe("error");expect((await rpc(tok,{id:1,method:"ping"})).status).toBe(200)});
+test("corte, espera y aprobacion pendiente",async()=>{
+ w.close();await Bun.sleep(100);const p=rpc(tokens.access_token,{id:1,method:"ping"});await Bun.sleep(400);const l=await login();
+ expect((await l.poll() as any).text).toContain("no est");w=await app();expect((await p).status).toBe(200);await Bun.sleep(80);expect((await l.poll() as any).go).toContain("code=");
+ w.close();await Bun.sleep(100);expect((await rpc(tok,{id:1,method:"ping"})).status).toBe(503)});
+test("reinicio conserva acceso; refrescar, revocar, rotar",async()=>{
+ proc.kill();await proc.exited;proc=start();await up();w=await app();
+ expect((await rpc(tokens.access_token,{id:1,method:"ping"})).status).toBe(200);
+ const n:any=await(await form({grant_type:"refresh_token",refresh_token:tokens.refresh_token})).json();expect((await rpc(n.access_token,{id:1,method:"ping"})).status).toBe(200);
+ const id=got.findLast(m=>m.type==="clients").oauth_clients[0].client_id;w.send(JSON.stringify({type:"revoke_client",client_id:id}));await Bun.sleep(80);
+ expect((await rpc(tokens.access_token,{id:1,method:"ping"})).status).toBe(401);
+ w.send(JSON.stringify({type:"settings",token:"n".repeat(32)}));await Bun.sleep(80);expect((await rpc(tok,{id:1,method:"ping"})).status).toBe(401)});
