@@ -326,6 +326,8 @@ pub(crate) fn workspace_identity_rekey(doc: &Document) -> rustc_hash::FxHashMap<
     map
 }
 
+pub(crate) static SONDA_EXP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl PlaySession {
     /// Character/tool exclusions used by the mouse query during presentation.
     pub(super) fn physics_skip(&self) -> &rustc_hash::FxHashSet<Ref> {
@@ -1617,6 +1619,7 @@ impl PlaySession {
         }
         let Some(w) = self.server.as_ref().and_then(|s| s.world.as_ref()) else { return };
         let solo = self.client_count == 1;
+        let limbs = if SONDA_EXP.load(std::sync::atomic::Ordering::Relaxed) { self.physics.articulated_parts() } else { Default::default() };
         let mut follow = |player: Ref, map: &RepMap, client: &mut Document| {
             if !solo && w.network_owners.is_empty() {
                 // Ignore changes made while no assembly was delegated.
@@ -1624,7 +1627,7 @@ impl PlaySession {
                 return;
             }
             self.physics.follow_client_input(doc, client, &map.c2s, solo, |r| {
-                player.is_some() && w.network_owners.owner(r) == player
+                player.is_some() && !limbs.contains(&r) && w.network_owners.owner(r) == player
             });
         };
         let active_proxy = self

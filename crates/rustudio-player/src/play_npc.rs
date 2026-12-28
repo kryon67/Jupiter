@@ -2055,7 +2055,9 @@ mod tests {
     /// Sonda: que formas de empujar un ragdoll del jugador respeta el motor.
     #[test]
     fn sonda_ragdoll_empujes() {
-        for variant in [5, 6, 7, 8] {
+        for (exp, variant) in [(false, 5), (true, 5), (true, 6), (true, 7)] {
+            super::super::SONDA_EXP.store(exp, std::sync::atomic::Ordering::Relaxed);
+            println!("SONDA ===== exp={exp} variante={variant}");
             let mut game = Game::new(None);
             game.fixed_dt = Some(1.0 / 60.0);
             game.start_play_joined();
@@ -2295,6 +2297,17 @@ startRolling(character,root)
                         last = a;
                     }
                     if i % 30 == 0 { println!("SONDA v{variant} t={:.1} {} vueltas={turns:.2}", i as f32 / 60.0, body.lines().next().unwrap_or("")); }
+                }
+                if i == 60 || i == 180 {
+                    let s = game.play.as_ref().unwrap();
+                    let m = s.character.as_ref().unwrap().model;
+                    let cd = s.other_doc.as_ref();
+                    for r in game.doc.dom.descendants_of(m).filter(|i| rustudio_core::doc::is_a(&i.class, "BasePart")) {
+                        let id = r.referent();
+                        let sp = rustudio_render::scene::xform_of(&game.doc, id).map(|x| x.pos);
+                        let cp = cd.and_then(|cd| s.map.s2c.get(&id).and_then(|c| rustudio_render::scene::xform_of(cd, *c))).map(|x| x.pos);
+                        println!("SONDA  i={i} {} sv={sp:?} cl={cp:?} {}", r.name, s.physics.sonda_parte(id));
+                    }
                 }
                 game.play_tick(&ctx, 1.0 / 60.0, &mut (), true, false);
             }

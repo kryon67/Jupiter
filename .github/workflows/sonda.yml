@@ -19,7 +19,7 @@ jobs:
       - run: |
           set +e
           cargo test -p rustudio-player --lib -- --nocapture --test-threads=1 ragdoll articulat network_owner sonda humanoid > salida.txt 2>&1
-          (grep -E "SONDA|panicked|^error|test result|FAILED|^  *-->" salida.txt | head -90; echo ---; tail -25 salida.txt) > resumen.txt
+          (grep -E "SONDA|panicked|^error|test result|FAILED|^  *-->" salida.txt | head -150; echo ---; tail -25 salida.txt) > resumen.txt
           python3 - <<'P'
           import json,os,urllib.request
           t=open('resumen.txt').read()[:60000]

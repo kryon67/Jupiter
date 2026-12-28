@@ -2245,6 +2245,17 @@ impl Physics {
         }
     }
 
+    /// Every limb of every live ragdoll.
+    pub fn articulated_parts(&self) -> HashSet<Ref> {
+        self.hums.articulated.values().flat_map(|a| a.parts.iter().copied()).collect()
+    }
+
+    pub fn sonda_parte(&self, r: Ref) -> String {
+        let b = self.body_of(r).and_then(|h| self.world.bodies.get(h));
+        format!("skip={} parts={} asm={:?} {}", self.skip.contains(&r), self.parts.contains_key(&r), self.parts.get(&r).map(|p| p.asm.is_some()),
+            b.map_or("SIN CUERPO".into(), |b| format!("din={} duerme={} v={:?} p={:?}", b.is_dynamic(), b.is_sleeping(), b.linvel(), b.position().translation)))
+    }
+
     /// Whether `part` is one of the loose limbs of `model`'s live ragdoll.
     pub fn articulated_owns(&self, model: Ref, part: Ref) -> bool {
         self.hums.articulated.get(&model).is_some_and(|a| a.parts.contains(&part))
