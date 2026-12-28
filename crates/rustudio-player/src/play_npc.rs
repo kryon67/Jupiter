@@ -868,8 +868,9 @@ impl Game {
                         if let Some(view) = n.view.as_ref() {
                             let now: HashSet<Ref> = view.parts.iter().copied().collect();
                             let mut changed: Vec<Ref> = Vec::new();
+                            let ragdoll = s.physics.is_humanoid_articulated(model);
                             for &r in &view.parts {
-                                if s.physics.skip.insert(r) {
+                                if !ragdoll && s.physics.skip.insert(r) {
                                     changed.push(r);
                                 }
                             }
@@ -1539,7 +1540,8 @@ impl Game {
                     } else {
                         ch.rig.refresh_attached(&self.doc, ch.model);
                     }
-                    if !ch.dead {
+                    // (a live ragdoll's limbs are loose: the rig poses none of them)
+                    if !ch.dead && !s.physics.is_humanoid_articulated(ch.model) {
                         let now: HashSet<Ref> = ch.rig.posed_parts().collect();
                         let mut changed: Vec<Ref> = Vec::new();
                         for r in &now {
@@ -2055,7 +2057,7 @@ mod tests {
     /// Sonda: que formas de empujar un ragdoll del jugador respeta el motor.
     #[test]
     fn sonda_ragdoll_empujes() {
-        for variant in [7, 5] {
+        for variant in [5, 6, 7] {
             let mut game = Game::new(None);
             game.fixed_dt = Some(1.0 / 60.0);
             game.start_play_joined();
@@ -2296,19 +2298,14 @@ startRolling(character,root)
                     }
                     if i % 30 == 0 { println!("SONDA v{variant} t={:.1} {} vueltas={turns:.2}", i as f32 / 60.0, body.lines().next().unwrap_or("")); }
                 }
-                if false {
-                    let s = game.play.as_ref().unwrap();
-                    let ws = game.doc.workspace().unwrap();
-                    let m = game.doc.dom.descendants_of(ws).find(|i| i.class == "Humanoid").unwrap().parent();
-                    let cd = s.other_doc.as_ref();
-                    for r in game.doc.dom.descendants_of(m).filter(|i| rustudio_core::doc::is_a(&i.class, "BasePart")) {
-                        let id = r.referent();
-                        let sp = rustudio_render::scene::xform_of(&game.doc, id).map(|x| x.pos);
-                        let cp = cd.and_then(|cd| s.map.s2c.get(&id).and_then(|c| rustudio_render::scene::xform_of(cd, *c))).map(|x| x.pos);
-                        println!("SONDA  i={i} {} sv={sp:?} cl={cp:?} {}", r.name, s.physics.sonda_parte(id));
-                    }
-                }
                 game.play_tick(&ctx, 1.0 / 60.0, &mut (), true, false);
+            }
+            let e = game.run_luau(Side::Server, "for _,d in game.Players:GetPlayers()[1].Character:GetDescendants() do if d:IsA('AnimationConstraint') or d:IsA('Motor6D') then d.Enabled=true elseif d:IsA('BallSocketConstraint') then d.Enabled=false end end");
+            let e2 = game.run_luau(Side::Client, "if rolling then rolling:Disconnect() end local h=game.Players.LocalPlayer.Character:FindFirstChildOfClass('Humanoid') for _,s in {'GettingUp','Running','Jumping','Climbing','FallingDown'} do h:SetStateEnabled(Enum.HumanoidStateType[s],true) end h.PlatformStand=false h:ChangeState(Enum.HumanoidStateType.GettingUp)");
+            for k in 0..4 {
+                for _ in 0..30 { game.play_tick(&ctx, 1.0 / 60.0, &mut (), true, false); }
+                let out = game.run_luau(Side::Server, "local ch=game.Players:GetPlayers()[1].Character local r,t=ch.HumanoidRootPart,ch:FindFirstChild('LowerTorso') or ch:FindFirstChild('Torso') error(string.format('@%s vida=%.0f raiz=%s torso=%s arriba=%.2f',ch.Humanoid:GetState().Name,ch.Humanoid.Health,tostring(r.Position),tostring(t.Position),r.CFrame.UpVector.Y),0)").unwrap_or_default();
+                println!("SONDA v{variant} LEVANTAR {k} {e:?} {e2:?} {}", out.split('@').nth(1).unwrap_or(&out).lines().next().unwrap_or(""));
             }
         }
     }
