@@ -2175,25 +2175,15 @@ end
 --- Mientras rueda: empuje cuesta abajo, volteretas y rebotes.
 --- Girar solo el torso no alcanza: el cuerpo se queda acostado y se desliza.
 --- Por eso todas las partes giran juntas alrededor del centro de masa.
----
---- Hay motores (Júpiter Studio) que rehacen el ragdoll del jugador en cada cuadro
---- y le borran la velocidad. Se nota porque el lanzamiento no avanza: entonces
---- `rigid` lleva la velocidad por su cuenta, midiéndola por lo que se movió.
-local rigid = false
-local function startRolling(character: Model, root: BasePart, launch: Vector3)
+local function startRolling(character: Model, root: BasePart)
 	stopRolling()
 	local STYLE = GameConfig.RAGDOLL_STYLES[player:GetAttribute("StyleRagdoll") or "A"] or GameConfig.RAGDOLL_STYLES.A
 	local params = groundParams(character)
-	local clock, hopAt, turning = 0, 0, STYLE.spin
-	local probing = launch.Magnitude > 20
-	local first: Vector3? = nil
-	local last: Vector3? = nil
-	local carried: Vector3? = nil
+	local hopAt = 0
 	rolling = RunService.Heartbeat:Connect(function(dt)
-		if not character.Parent or root.Anchored or dt <= 0 then
+		if not character.Parent or root.Anchored then
 			return
 		end
-		clock += dt
 		if root.CanCollide then
 			root.CanCollide = false -- la raíz nunca debe trabarse con el suelo
 		end
@@ -2212,20 +2202,7 @@ local function startRolling(character: Model, root: BasePart, launch: Vector3)
 			return
 		end
 		center /= mass
-		local moved = if last then (center - last) / dt else launch
-		last = center
-		if probing then
-			local from = first or center
-			first = from
-			if clock < 0.07 then
-				return
-			end
-			probing = false
-			rigid = (center - from).Magnitude / clock < launch.Magnitude * 0.3
-			carried = launch
-		end
-		local velocity = if rigid then carried or moved else momentum / mass
-		carried = nil
+		local velocity = momentum / mass
 		local speed = velocity.Magnitude
 		local keep = 1 - math.clamp(STYLE.drag * dt, 0, 0.12)
 		if speed > STYLE.top then
@@ -2268,14 +2245,12 @@ local function startRolling(character: Model, root: BasePart, launch: Vector3)
 			spin += axis:Dot(arm:Cross(part.AssemblyLinearVelocity - velocity)) * part.AssemblyMass
 			inertia += (arm - axis * arm:Dot(axis)).Magnitude ^ 2 * part.AssemblyMass
 		end
-		spin = if rigid then turning else spin / math.max(inertia, 0.01)
+		spin /= math.max(inertia, 0.01)
 
 		local add = 0
 		if ground then
 			if spin < wanted then
 				add = (wanted - spin) * math.min(1, dt * STYLE.turn)
-			elseif rigid then
-				add = (wanted - spin) * math.min(1, dt * 4)
 			end
 			if hop then
 				add = math.max(add, (wanted - spin) * 0.85)
@@ -2285,20 +2260,6 @@ local function startRolling(character: Model, root: BasePart, launch: Vector3)
 				add = math.max(add, (wanted - spin) * 0.85)
 				push += Vector3.new((math.random() - 0.5) * STYLE.hop * 0.7, STYLE.hop * (0.75 + math.random() * 0.55), -math.random(2, 9))
 			end
-		end
-		if rigid then
-			turning += add
-			if ground and wanted < 1.5 and push == Vector3.zero then
-				return -- ya casi quieto en lo plano: que se acomode solo
-			end
-			-- (lo que se movió ya trae media gravedad de este cuadro: falta la otra mitad)
-			local whole = velocity * keep + push - Vector3.yAxis * workspace.Gravity * dt * 0.5
-			local twist = axis * turning + Vector3.yAxis * math.sin(clock * 3) * 1.5
-			for _, part in pieces do
-				part.AssemblyLinearVelocity = whole
-				part.AssemblyAngularVelocity = twist
-			end
-			return
 		end
 		local angular = axis * add
 		for _, part in pieces do
@@ -2311,10 +2272,9 @@ end
 
 
 local character=player.Character local root=character.HumanoidRootPart
-local launch=if LANZAR then Vector3.new(0,20,-76) else Vector3.new(0,-2,-22)
-for _,p in limbs(character) do if p.AssemblyRootPart==p then p.AssemblyLinearVelocity=launch end end
-startRolling(character,root,launch)
-task.delay(0.3,function() print("SONDA rigid=",rigid) end)
+local launch=if LANZAR then Vector3.new(0,20,-76) else Vector3.zero
+if LANZAR then for _,p in limbs(character) do if p.AssemblyRootPart==p then p.AssemblyLinearVelocity=launch end end end
+startRolling(character,root)
 "##.replace("LANZAR", if variant >= 7 { "true" } else { "false" });
             if variant >= 6 { let e = game.run_luau(Side::Client, &completo); println!("SONDA v{variant} completo {e:?}"); }
             if variant < 5 {

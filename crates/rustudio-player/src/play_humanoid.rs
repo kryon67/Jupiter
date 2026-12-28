@@ -529,6 +529,35 @@ impl Game {
         }
         let char_server_owned = s.character_server_owned(&self.doc);
         let model_c = s.map.s2c.get(&model).copied();
+        // Live ragdoll: each limb takes its own writes.
+        if s.physics.is_humanoid_articulated(model) {
+            let limb = |r: &Ref| s.map.c2s.get(r).copied().filter(|sr| s.physics.articulated_owns(model, *sr));
+            let mut lin: Vec<(Ref, Vec3)> = Vec::new();
+            if let Some(w) = s.client.as_mut().and_then(|c| c.world.as_mut()) {
+                w.velocity_requests.retain(|(r, v)| match limb(r) {
+                    Some(sr) => {
+                        lin.push((sr, *v));
+                        false
+                    }
+                    None => true,
+                });
+            }
+            let mut spin: Vec<(Ref, Vec3, bool)> = Vec::new();
+            if let Some(cid) = s.other_doc.as_ref().map(|d| d.id) {
+                use rustudio_physics::physics::live;
+                spin.extend(live::take_spin_sets_of(cid, |r| limb(&r).is_some()).into_iter().map(|(r, w)| (r, w, false)));
+                spin.extend(live::take_spins_of(cid, |r| limb(&r).is_some()).into_iter().map(|(r, w)| (r, w, true)));
+            }
+            let spin: Vec<_> = spin.into_iter().filter_map(|(r, w, add)| limb(&r).map(|sr| (sr, w, add))).collect();
+            if !char_server_owned {
+                for (r, v) in lin.into_iter().filter(|(_, v)| v.is_finite()) {
+                    s.physics.set_velocity(r, v);
+                }
+                for (r, w, add) in spin {
+                    s.physics.set_spin(r, w, add);
+                }
+            }
+        }
         let reqs: Vec<(Ref, Vec3)> = match s.client.as_mut().and_then(|c| c.world.as_mut()) {
             Some(w) => {
                 let mine: Vec<(Ref, Vec3)> = w
@@ -2572,6 +2601,13 @@ impl Game {
         }
         let rig_key = rig::joints_key(&self.doc, model);
         let Some(s) = self.play.as_mut() else { return };
+        // A live ragdoll's limbs are bodies of the general world (as play_npc.rs
+        // does for NPCs). Building the one-piece body again here took them back
+        // every frame and re-split them at rest: a player's ragdoll never gained
+        // speed, crept down a slope at 1 stud/s and ignored every push.
+        if s.physics.is_humanoid_articulated(model) {
+            return;
+        }
         // A joint that holds its parts now and didn't when the rig was read,
         // or one whose parts or frames changed (a script rescaling the body,
         // replacing a joint, or an AnimationConstraint's attachment arriving
