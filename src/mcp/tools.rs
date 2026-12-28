@@ -277,6 +277,9 @@ pub static TOOLS: &[ToolDef] = &[
         "Moves the editor camera (edit mode or the server view): position [x, y, z], yaw and pitch in degrees, optional vertical fov.",
         r#"{"position": {"type": "array", "items": {"type": "number"}}, "yaw": {"type": "number"}, "pitch": {"type": "number"}, "fov": {"type": "number"}}"#, ["position"]),
     // ---- places
+    tool!("publish_dialog", Places, true, false,
+        "Opens the Publish to Roblox window for the open place. Uploads nothing by itself: the person picks a new or existing experience there and confirms.",
+        "{}", []),
     tool!("open_place", Places, true, false,
         "Opens a place or model file (.rbxl / .rbxlx / .rbxm / .rbxmx) or a project folder / *.project.json, replacing the open place. Refuses when the open place has unsaved changes unless discard_changes is true.",
         r#"{"file": {"type": "string"}, "discard_changes": {"type": "boolean"}}"#, ["file"]),

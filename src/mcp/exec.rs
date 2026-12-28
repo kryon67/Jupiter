@@ -67,7 +67,7 @@ fn class_exists(class: &str) -> bool {
 impl Editor {
     pub(crate) fn mcp_call(&mut self, ctx: &egui::Context, tool: &str, a: &J) -> Step {
         if super::policy::human_only(tool) {
-            return Step::Done(ToolResult::error("Manual control only. Use observer_view in Edit."));
+            return Step::Done(ToolResult::error("This tool is manual only: running Luau, plugins and editor menus is left to the person."));
         }
         let r: R<Step> = match tool {
             "observer_view" => self.observe(a),
@@ -121,6 +121,7 @@ impl Editor {
             "ui_action" => self.mcp_ui_action(ctx, a).map(Into::into),
             "play" => self.mcp_play(a),
             "stop" => self.mcp_stop(),
+            "publish_dialog" => self.mcp_publish_dialog().map(Into::into),
             #[cfg(not(target_arch = "wasm32"))]
             "send_input" => self.mcp_send_input(a),
             "set_camera" => self.mcp_set_camera(a).map(Into::into),
@@ -1153,6 +1154,16 @@ impl Editor {
         // deadline (30 s) before the session ends.
         self.request_stop();
         Ok(Step::Wait(Op::Play { want: false }, Duration::from_secs(90)))
+    }
+
+    /// Opens File > Publish to Roblox As. Nothing is uploaded here: the person
+    /// picks the experience and confirms in that window.
+    fn mcp_publish_dialog(&mut self) -> R<ToolResult> {
+        if self.game.play.is_some() {
+            return Err("Stop Play first; only the edit place can be published".into());
+        }
+        self.open_roblox_destination(rustudio_account::VersionType::Published);
+        Ok(ToolResult::text("Opened the publish window. The person must choose the experience and confirm there."))
     }
 
     fn mcp_play_state(&self) -> J {

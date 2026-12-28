@@ -505,7 +505,7 @@ pub fn build_studio_context_reminder(ed: &Editor) -> String {
 /// Executes one Assistant tool call against `Editor`.
 pub(crate) fn execute_tool(ed: &mut Editor, ctx: &egui::Context, name: &str, args: &J) -> ToolExec {
     if crate::mcp::policy::human_only(name) {
-        return ToolExec::err("Manual control only. Use observer_view in Edit.");
+        return ToolExec::err("This tool is manual only: running Luau, plugins and editor menus is left to the person.");
     }
     match name {
         "get_studio_state" => exec_get_studio_state(ed),

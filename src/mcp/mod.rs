@@ -1067,7 +1067,7 @@ mod tests {
         );
         let ed = &mut app.ed;
 
-        for name in ["play","run","stop","start_stop_play","send_input","run_luau","ui_action","load_plugin"] {
+        for name in ["run_luau","ui_action","load_plugin","reload_plugin"] {
             assert!(tools::find(name).is_none());
             let Step::Done(res) = ed.mcp_call(&ctx, name, &serde_json::json!({"action":"play","mode":"run"})) else {
                 panic!("manual operation queued");

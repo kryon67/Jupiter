@@ -34,7 +34,7 @@ pub enum Group {
 }
 
 impl Group {
-    pub const ALL: [Group; 4] = [Group::Read, Group::Edit, Group::Places, Group::Live];
+    pub const ALL: [Group; 5] = [Group::Read, Group::Edit, Group::Play, Group::Places, Group::Live];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -60,7 +60,7 @@ impl Group {
         match self {
             Group::Read => "Explorer tree, properties, script source, Output, floating AI observer, screenshots, profiler captures, Team Create status, Roblox badge info",
             Group::Edit => "Properties, scripts, instances, project folders and models, undo",
-            Group::Play => "Play / Run / Stop, Luau on the Play server or client, keys and clicks, the camera",
+            Group::Play => "Play / Run / Stop, keys and clicks, the camera",
             Group::Places => "Open a place file, a Roblox place or a Team Create session; save copies to files; upload assets and manage badges on Roblox",
             Group::Live => "Edits while the open place is a live Team Create session reach every collaborator; committing and discarding script drafts",
         }
