@@ -1,0 +1,119 @@
+name: Compilar Jupiter 3D
+'on':
+  push:
+    branches:
+    - compilar-3d
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        repository: kryon67/Jupiter-3D
+        ref: main
+    - run: rustup update stable --no-self-update && rustup target add aarch64-linux-android armv7-linux-androideabi
+    - uses: Swatinem/rust-cache@v2
+      with:
+        cache-on-failure: true
+    - name: Compilar
+      run: 'set -o pipefail; KEYSTORE_B64=
+
+        v=$(sed -n ''s/^version = "\(.*\)"/\1/p'' Cargo.toml | head -1)
+
+        v="${v%.*}.3"; echo "V=$v" >> "$GITHUB_ENV"
+
+        # El numero de compilacion es el ultimo de la version, para que la app sepa si hay una nueva.
+
+        sed -i "0,/^version = .*/s//version = \"$v\"/" Cargo.toml
+
+        sed -i "s/versionCode=\"[0-9]*\"/versionCode=\"3\"/;s/versionName=\"[^\"]*\"/versionName=\"$v\"/" android/AndroidManifest.xml
+
+        # Android solo actualiza encima si la firma es la misma: por eso va en un secreto.
+
+        if [ -n "$KEYSTORE_B64" ]; then mkdir -p target/apk && printf ''%s'' "$KEYSTORE_B64" | base64 -di > target/apk/debug.keystore; echo "NOTA=" >> "$GITHUB_ENV"; else echo "NOTA=Sin firma fija: para pasar a otra version hay que desinstalar antes." >> "$GITHUB_ENV"; fi
+
+        unset KEYSTORE_B64
+
+        sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+
+        ls "$ANDROID_HOME/platforms/android-35" "$ANDROID_HOME/build-tools/35.0.0" >/dev/null 2>&1 || (yes || true) | $sdkmanager "platforms;android-35" "build-tools;35.0.0" >/dev/null
+
+        export ANDROID_JAR=$ANDROID_HOME/platforms/android-35/android.jar BUILD_TOOLS=$ANDROID_HOME/build-tools/35.0.0 NDK=${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}
+
+        ABIS="arm64-v8a armeabi-v7a" bash android/build.sh 2>&1 | tee salida.txt
+
+        "$BUILD_TOOLS/aapt" dump badging target/real.apk > badging.txt
+
+        grep -F "package: name=''io.github.kryon67.jupiter3d''" badging.txt
+
+        grep -F "launchable-activity: name=''app.real.studio.MainActivity''" badging.txt
+
+        for abi in arm64-v8a armeabi-v7a; do unzip -t target/real.apk "lib/$abi/libreal.so"; done
+
+        mv target/real.apk Jupiter-3D.apk; sha256sum Jupiter-3D.apk > SHA256SUMS.txt
+
+        '
+    - name: Salida
+      if: always()
+      run: 'mkdir -p out; tail -500 salida.txt > out/salida.txt; cp Jupiter-3D.apk out/ || true; cp $ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar out/ || true
+
+        cd out; git init -q -b salida-3d-apk; git add -A
+
+        git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "salida"
+
+        git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" salida-3d-apk'
+  vista:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        repository: kryon67/Jupiter-3D
+        ref: main
+    - uses: Swatinem/rust-cache@v2
+      with:
+        cache-on-failure: true
+    - run: sudo apt-get update -qq && sudo apt-get install -y -qq libasound2-dev libxkbcommon-dev libxkbcommon-x11-0 libgl1-mesa-dri xdotool xvfb imagemagick
+    - name: Compilar para escritorio
+      run: 'set -o pipefail; mkdir -p fotos
+
+        sed -i ''s/\[390.0, 844.0\]/[844.0, 390.0]/;s/\[360.0, 480.0\]/[320.0, 280.0]/'' src/lib.rs
+
+        cargo build --locked --bin real --config ''profile.dev.package."*".opt-level=1'' --config ''profile.dev.opt-level=1'' 2>&1 | tee fotos/salida.txt
+
+        '
+    - name: Capturas
+      run: 'cat > /tmp/ver.sh <<''SH''
+
+        export LIBGL_ALWAYS_SOFTWARE=1
+
+        foto() { timeout 20 import -window root -quality 88 "fotos/$1.jpg"; }
+
+        ver() { n=$1; shift; target/debug/real "$@" 2>>fotos/app.txt & pid=$!; sleep 16; w=$(xdotool search --onlyvisible --name "Jupiter 3D" | tail -1); xdotool windowmove "$w" 0 0; sleep 3; foto "$n"; }
+
+        ver inicio --phone; xdotool mousemove 140 150 click 1; sleep 3; foto lenguaje
+
+        xdotool key Escape; sleep 2; xdotool windowsize "$w" 390 844; sleep 5; foto inicio-vertical; kill $pid; sleep 1
+
+        ver editor --phone --skip-intro; xdotool windowsize "$w" 390 844; sleep 5; foto editor-vertical; kill $pid
+
+        SH
+
+        timeout 180 xvfb-run -a -s "-screen 0 1024x960x24" bash /tmp/ver.sh || true
+
+        '
+    - name: Guardar
+      if: always()
+      run: 'tail -400 fotos/salida.txt > s && mv s fotos/salida.txt
+
+        cd fotos; git init -q -b salida-3d-vista; git add -A
+
+        git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "salida"
+
+        git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" salida-3d-vista'
